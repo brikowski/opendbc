@@ -297,11 +297,62 @@ class TestOdysseyLongitudinal(unittest.TestCase):
         CS.out.ecoMode = not initial
         gas = step()
         self.assertLessEqual(abs(gas - previous_gas), ODYSSEY_RESPONSE_SLEW_COUNTS + 1)
-        self.assertLessEqual(gas, previous_gas)
-        self.assertLess(controller.odyssey_gas_response.integral, 0.)
+        feedforward = np.interp(control.actuators.accel, controller.params.BOSCH_GAS_LOOKUP_BP, controller.params.BOSCH_GAS_LOOKUP_V)
+        instant_target = feedforward + ODYSSEY_RESPONSE_COUNTS_PER_ACCEL * (control.actuators.accel - CS.out.aEgo)
+        self.assertLess(abs(gas - instant_target), abs(previous_gas - instant_target))
+        self.assertEqual(controller.odyssey_gas_response.integral, 0.)
         self.assertEqual(len(controller.odyssey_gas_response.requests), 1)
         self.assertFalse(controller.odyssey_gas_response.error.initialized)
         self.assertAlmostEqual(parser.vl['ACC_CONTROL']['ACCEL_COMMAND'], .2, delta=.01)
+
+  def test_factory_econ_switch_does_not_relearn_issued_correction_at_zero_error(self):
+    CP = CarInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], True, False, False)
+    dbc = DBC[CP.carFingerprint][Bus.pt]
+    for initial, prior_achieved in product((False, True), (0., .5, -1.25)):
+      with self.subTest(initial=initial, prior_achieved=prior_achieved):
+        controller = CarController({Bus.pt: dbc}, CP)
+        CS = CarState(CP)
+        CS.update(CS.get_can_parsers(CP))
+        CS.out = structs.CarState(vEgo=25., aEgo=prior_achieved, canValid=True, ecoModeValid=True, ecoMode=initial)
+        CS.odyssey_target_gear = 7
+        CS.odyssey_car_gas = 1.
+        CS.odyssey_user_brake = 0.
+        control = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
+        control.actuators.accel = .25
+        control.actuators.longControlState = structs.CarControl.Actuators.LongControlState.pid
+        parser = CANParser(dbc, [('ACC_CONTROL', 0)], 1)
+
+        def step(controller=controller, CS=CS, control=control, parser=parser):
+          now = 1_000_000_000 + controller.frame * 10_000_000
+          CS.odyssey_target_gear_ts_nanos = CS.odyssey_engine_torque_ts_nanos = CS.odyssey_computer_braking_ts_nanos = now
+          _, sends = controller.update(control.as_reader(), CS, now)
+          if 0x1DF not in parser.update([(now, sends)]):
+            return None
+          accel = parser.vl['ACC_CONTROL']
+          self.assertAlmostEqual(accel['ACCEL_COMMAND'], .25, places=6)
+          self.assertFalse(accel['BRAKE_REQUEST'])
+          return accel['GAS_COMMAND']
+
+        feedforward = step()
+        for _ in range(159):
+          step()
+        previous = parser.vl['ACC_CONTROL']['GAS_COMMAND']
+        self.assertGreater(abs(previous - feedforward), ODYSSEY_RESPONSE_SLEW_COUNTS)
+        settle_cycles = math.ceil(abs(previous - feedforward) / ODYSSEY_RESPONSE_SLEW_COUNTS) + 1
+
+        CS.out.ecoMode = not initial
+        CS.out.aEgo = control.actuators.accel
+        for cycle in range(max(settle_cycles, ODYSSEY_RESPONSE_DELAY_FRAMES) + 5):
+          if cycle == ODYSSEY_RESPONSE_DELAY_FRAMES + 1:
+            CS.odyssey_target_gear = 8  # A gear change can restart an observer while output is still slewing.
+          gas = step()
+          step()  # Odd controller frame emits no ACC command.
+          self.assertLessEqual(abs(gas - previous), ODYSSEY_RESPONSE_SLEW_COUNTS + 1)
+          self.assertLessEqual(abs(gas - feedforward), abs(previous - feedforward))
+          if cycle >= settle_cycles:
+            self.assertEqual(gas, feedforward)
+          previous = gas
+        self.assertEqual(controller.odyssey_gas_response.integral, 0.)
 
   def test_added_gas_withdraws_when_settled_response_exceeds_request(self):
     CP = CarInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], True, False, False)

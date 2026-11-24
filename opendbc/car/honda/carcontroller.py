@@ -73,6 +73,7 @@ class OdysseyGasResponse:
     self.pitch_peak = None
     self.drivetrain = None
     self.paused = False
+    self.slewing_from_previous_mode = False
     self.error = FirstOrderFilter(0.0, ODYSSEY_RESPONSE_ERROR_TAU, DT_CTRL * 2, initialized=False)
 
   @property
@@ -81,6 +82,13 @@ class OdysseyGasResponse:
 
   def reset(self):
     self.__init__()
+
+  def reset_for_mode_change(self):
+    # A correction held during coast was not on the wire.
+    issued_correction = 0.0 if self.paused else self.correction
+    self.reset()
+    self.correction = issued_correction
+    self.slewing_from_previous_mode = issued_correction != 0.0
 
   def clear_observer(self):
     self.integral = 0.0
@@ -157,16 +165,22 @@ class OdysseyGasResponse:
     else:
       # Observed excess acceleration can reduce gas before the delayed observer is ready.
       proportional = float(np.clip(ODYSSEY_RESPONSE_COUNTS_PER_ACCEL * min(request - aego, 0.0), lower, 0.0))
-      target = float(np.clip(self.correction, lower, upper))
-      # Scale withdrawal of an issued correction to the current reverse error.
-      if (request - aego) * target < 0.0:
-        target = float(np.clip(target + ODYSSEY_RESPONSE_COUNTS_PER_ACCEL * (request - aego), lower, max(target, 0.0)))
-      if request < aego:
-        target = min(target, max(self.correction, 0.0) + proportional)
-      # Seed the offset after accounting for the current proportional reduction.
-      self.integral = target - proportional
+      if self.slewing_from_previous_mode:
+        # The old mode's correction is only a starting point for output slew.
+        target = proportional
+      else:
+        target = float(np.clip(self.correction, lower, upper))
+        # Scale withdrawal of an issued correction to the current reverse error.
+        if (request - aego) * target < 0.0:
+          target = float(np.clip(target + ODYSSEY_RESPONSE_COUNTS_PER_ACCEL * (request - aego), lower, max(target, 0.0)))
+        if request < aego:
+          target = min(target, max(self.correction, 0.0) + proportional)
+        # Seed the offset after accounting for the current proportional reduction.
+        self.integral = target - proportional
     self.correction = float(np.clip(target, self.correction - ODYSSEY_RESPONSE_SLEW_COUNTS,
                                      self.correction + ODYSSEY_RESPONSE_SLEW_COUNTS))
+    if self.correction == target:
+      self.slewing_from_previous_mode = False
     return self.correction
 
 
@@ -388,7 +402,7 @@ class CarController(CarControllerBase):
     if CS.out.canValid and CS.out.ecoModeValid:
       if CS.out.ecoMode != self.odyssey_eco_mode:
         # A powertrain mode change invalidates response history from the previous mode.
-        self.odyssey_gas_response.clear_observer()
+        self.odyssey_gas_response.reset_for_mode_change()
         self.odyssey_brake_response_error.x = 0.0
         self.odyssey_coast_response.reset()
         self.odyssey_gas_coast_release.reset()
