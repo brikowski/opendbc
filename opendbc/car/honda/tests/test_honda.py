@@ -3675,7 +3675,7 @@ assert response.update(60, 7, 0.0, -0.2, True, True) == -0.2
         controller.odyssey_brake_start_frame = 0
         controller.odyssey_brake_response_error.x = .3
         controller.odyssey_coast_response.gear = 6
-        controller.odyssey_coast_response.drag[6] = initial + .18
+        controller.odyssey_coast_response.drag[6] = initial + .08
         control = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
         control.actuators.longControlState = structs.CarControl.Actuators.LongControlState.pid
         state = structs.CarState(vEgo=20., aEgo=initial - .35, canValid=True, ecoMode=econ, ecoModeValid=True)
@@ -3684,7 +3684,7 @@ assert response.update(60, 7, 0.0, -0.2, True, True) == -0.2
                              odyssey_user_brake=.25, odyssey_computer_braking=True)
         parser = CANParser(dbc, [('ACC_CONTROL', 0)], 1)
         commands = []
-        for request, braking in [(initial, False), (next_request, False), (stronger, False), (initial - .03, True)]:
+        for request, braking in [(initial, False), (next_request, False), (stronger, False), (initial - .13, True)]:
           control.actuators.accel = request
           for _ in range(2):
             now = 1_000_000_000 + controller.frame * 10_000_000
@@ -3813,10 +3813,44 @@ assert response.update(60, 7, 0.0, -0.2, True, True) == -0.2
         self.assertAlmostEqual(parser.vl['ACC_CONTROL']['ACCEL_COMMAND'], -.35, delta=.01)
 
   def test_initial_forecast_margin_requires_a_qualified_handoff(self):
-    for context, forecast in product((False, True), (-.34, -.16, -.14)):
+    for context, forecast in product((False, True), (-.34, -.26, -.24, -.16)):
       with self.subTest(context=context, forecast=forecast):
         self.assertEqual(odyssey_brake_release(1_000_000_000, -.35, -.7, True, 995_000_000,
-                                               0., 6, True, forecast, context), context and forecast <= -.15)
+                                               0., 6, True, forecast, context), context and forecast <= -.25)
+    # After initial release, full response-margin hysteresis holds coast through forecast drift.
+    self.assertTrue(odyssey_brake_release(1_000_000_000, -.35, -.7, False, 995_000_000, 0., 6, True, -.24, True))
+    self.assertTrue(odyssey_brake_release(1_000_000_000, -.35, -.7, False, 995_000_000, 0., 6, True, -.16, True))
+
+  def test_settled_brake_release_does_not_chatter_when_forecast_drifts_on_next_cycle(self):
+    CP = CarInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], True, False, False)
+    dbc = DBC[CP.carFingerprint][Bus.pt]
+    for econ in (False, True):
+      with self.subTest(econ=econ):
+        controller = CarController({Bus.pt: dbc}, CP)
+        controller.frame = 100
+        controller.accel = -.35
+        controller.odyssey_eco_mode = econ
+        controller.odyssey_brake_selected = True
+        controller.odyssey_brake_start_frame = 0
+        controller.odyssey_brake_response_error.x = .3
+        controller.odyssey_coast_response.gear = 6
+        controller.odyssey_coast_response.drag[6] = -.26
+        parser = CANParser(dbc, [('ACC_CONTROL', 0)], 1)
+        for step, pitch in enumerate((0., -.005)):
+          now = 2_000_000_000 + step * 20_000_000
+          control = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., pitch, 0.])
+          control.actuators.accel = -.35
+          control.actuators.longControlState = structs.CarControl.Actuators.LongControlState.pid
+          state = structs.CarState(vEgo=15., aEgo=-.65, canValid=True, ecoMode=econ, ecoModeValid=True)
+          CS = SimpleNamespace(out=state, v_cruise_factor=.44704, is_metric=False, acc_hud={}, lkas_hud={}, stock_brake={},
+                               odyssey_car_gas=0., odyssey_shift_activity=102, odyssey_target_gear=6,
+                               odyssey_user_brake=.25, odyssey_computer_braking=True,
+                               odyssey_engine_torque_ts_nanos=now, odyssey_target_gear_ts_nanos=now,
+                               odyssey_computer_braking_ts_nanos=now)
+          _, sends = controller.update(control.as_reader(), CS, now)
+          parser.update([(now, [msg for msg in sends if msg[0] == 0x1DF])])
+          self.assertEqual(parser.vl['ACC_CONTROL']['BRAKE_REQUEST'], 0)
+          controller.frame += 1  # Advance 50 Hz longitudinal cycle without interleaved steering-only frame.
 
   def test_forecast_tolerance_preserves_needed_braking(self):
     for forecast, actual, released in [(-.34, -.65, True), (-.15, -.65, True), (-.14, -.65, False),

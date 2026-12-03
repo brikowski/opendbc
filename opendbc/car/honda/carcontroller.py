@@ -191,9 +191,9 @@ def odyssey_brake_release(now_nanos, request, aego, previous_brake, braking_ts_n
       not 1 <= gear <= 10 or car_gas != 0 or
       braking_ts_nanos <= 0 or not 0 <= now_nanos - braking_ts_nanos < 60_000_000):
     return False
-  # Require excess braking to release; tolerate the existing response margin for a qualified handoff.
+  # Require excess braking to release; keep hysteresis on both response and coast forecast.
   margin = -ODYSSEY_COAST_RELEASE_ERROR if previous_brake else ODYSSEY_COAST_RELEASE_ERROR
-  forecast_margin = ODYSSEY_COAST_RELEASE_ERROR if coast_from_brake else 0.0
+  forecast_margin = (0.5 if previous_brake else 1.0) * ODYSSEY_COAST_RELEASE_ERROR if coast_from_brake else 0.0
   return request < 0.0 and passive_accel <= request + forecast_margin and aego < request + margin
 
 
