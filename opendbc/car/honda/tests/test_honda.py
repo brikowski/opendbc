@@ -3852,6 +3852,105 @@ assert response.update(60, 7, 0.0, -0.2, True, True) == -0.2
           self.assertEqual(parser.vl['ACC_CONTROL']['BRAKE_REQUEST'], 0)
           controller.frame += 1  # Advance 50 Hz longitudinal cycle without interleaved steering-only frame.
 
+  def test_settled_coast_rebound_filter_holds_through_transient_rebound_and_reenters_on_sustained_shortfall(self):
+    for previous_brake, coast_from_brake, filtered_overdecel in product((False, True), repeat=3):
+      for forecast in (-.34, -.16, -.14):
+        with self.subTest(previous_brake=previous_brake, coast_from_brake=coast_from_brake,
+                          filtered_overdecel=filtered_overdecel, forecast=forecast):
+          expected = (not previous_brake and coast_from_brake and filtered_overdecel and forecast <= -.15)
+          self.assertEqual(odyssey_brake_release(1_000_000_000, -.35, -.05, previous_brake, 995_000_000,
+                                                 0., 6, True, forecast, coast_from_brake, filtered_overdecel), expected)
+
+    CP = CarInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], True, False, False)
+    dbc = DBC[CP.carFingerprint][Bus.pt]
+
+    def make_released_controller(econ):
+      controller = CarController({Bus.pt: dbc}, CP)
+      controller.frame = 100
+      controller.accel = -.35
+      controller.odyssey_eco_mode = econ
+      controller.odyssey_brake_selected = True
+      controller.odyssey_brake_start_frame = 0
+      controller.odyssey_brake_response_error.x = .25
+      controller.odyssey_coast_response.gear = 6
+      controller.odyssey_coast_response.drag[6] = -.35
+      controller.odyssey_coast_response.drag[5] = -.35
+      now = 2_000_000_000
+      control = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
+      control.actuators.accel = -.35
+      control.actuators.longControlState = structs.CarControl.Actuators.LongControlState.pid
+      state = structs.CarState(vEgo=15., aEgo=-.65, canValid=True, ecoMode=econ, ecoModeValid=True)
+      CS = SimpleNamespace(out=state, v_cruise_factor=.44704, is_metric=False, acc_hud={}, lkas_hud={}, stock_brake={},
+                           odyssey_car_gas=0., odyssey_shift_activity=102, odyssey_target_gear=6,
+                           odyssey_user_brake=.25, odyssey_computer_braking=True,
+                           odyssey_engine_torque_ts_nanos=now, odyssey_target_gear_ts_nanos=now,
+                           odyssey_computer_braking_ts_nanos=now)
+      _, sends = controller.update(control.as_reader(), CS, now)
+      parser = CANParser(dbc, [('ACC_CONTROL', 0)], 1)
+      parser.update([(now, [msg for msg in sends if msg[0] == 0x1DF])])
+      self.assertEqual(parser.vl['ACC_CONTROL']['BRAKE_REQUEST'], 0)
+      self.assertEqual(parser.vl['ACC_CONTROL']['GAS_COMMAND'], -30000)
+      self.assertGreater(controller.odyssey_brake_response_error.x, 0.0)
+      controller.frame += 1
+      return controller, parser
+
+    for econ in (False, True):
+      with self.subTest(econ=econ, phase='rebound_then_shortfall'):
+        controller, parser = make_released_controller(econ)
+        reentered_step = None
+        for step in range(1, 50):
+          now = 2_000_000_000 + step * 20_000_000
+          control = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
+          control.actuators.accel = -.35
+          control.actuators.longControlState = structs.CarControl.Actuators.LongControlState.pid
+          state = structs.CarState(vEgo=15., aEgo=-.05, canValid=True, ecoMode=econ, ecoModeValid=True)
+          CS = SimpleNamespace(out=state, v_cruise_factor=.44704, is_metric=False, acc_hud={}, lkas_hud={}, stock_brake={},
+                               odyssey_car_gas=0., odyssey_shift_activity=102, odyssey_target_gear=6,
+                               odyssey_user_brake=0., odyssey_computer_braking=False,
+                               odyssey_engine_torque_ts_nanos=now, odyssey_target_gear_ts_nanos=now,
+                               odyssey_computer_braking_ts_nanos=now)
+          _, sends = controller.update(control.as_reader(), CS, now)
+          parser.update([(now, [msg for msg in sends if msg[0] == 0x1DF])])
+          self.assertEqual(parser.vl['ACC_CONTROL']['GAS_COMMAND'], -30000)
+          self.assertAlmostEqual(parser.vl['ACC_CONTROL']['ACCEL_COMMAND'], -.35, delta=.01)
+          if step == 1:
+            self.assertEqual(parser.vl['ACC_CONTROL']['BRAKE_REQUEST'], 0)
+          if parser.vl['ACC_CONTROL']['BRAKE_REQUEST'] == 1:
+            self.assertLessEqual(controller.odyssey_brake_response_error.x, 0.0)
+            reentered_step = step
+            break
+          self.assertGreater(controller.odyssey_brake_response_error.x, 0.0)
+          controller.frame += 1
+        self.assertIsNotNone(reentered_step)
+
+      for escape in ('stronger_request', 'gear_change', 'mode_change', 'invalid_can', 'stale_can', 'brake_pedal', 'gas_pedal'):
+        with self.subTest(econ=econ, escape=escape):
+          controller, parser = make_released_controller(econ)
+          now = 2_020_000_000
+          control = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
+          control.actuators.accel = -.70 if escape == 'stronger_request' else -.35
+          control.actuators.longControlState = structs.CarControl.Actuators.LongControlState.pid
+          state = structs.CarState(vEgo=15., aEgo=-.05,
+                                   canValid=escape != 'invalid_can',
+                                   brakePressed=escape == 'brake_pedal',
+                                   gasPressed=escape == 'gas_pedal',
+                                   ecoMode=not econ if escape == 'mode_change' else econ,
+                                   ecoModeValid=True)
+          CS = SimpleNamespace(out=state, v_cruise_factor=.44704, is_metric=False, acc_hud={}, lkas_hud={}, stock_brake={},
+                               odyssey_car_gas=0., odyssey_shift_activity=102,
+                               odyssey_target_gear=5 if escape == 'gear_change' else 6,
+                               odyssey_user_brake=0., odyssey_computer_braking=False,
+                               odyssey_engine_torque_ts_nanos=now, odyssey_target_gear_ts_nanos=now,
+                               odyssey_computer_braking_ts_nanos=now - 60_000_000 if escape == 'stale_can' else now)
+          _, sends = controller.update(control.as_reader(), CS, now)
+          parser.update([(now, [msg for msg in sends if msg[0] == 0x1DF])])
+          self.assertEqual(parser.vl['ACC_CONTROL']['BRAKE_REQUEST'], 1)
+          self.assertEqual(parser.vl['ACC_CONTROL']['GAS_COMMAND'], -30000)
+          if escape in ('mode_change', 'invalid_can', 'stale_can', 'brake_pedal', 'gas_pedal'):
+            self.assertEqual(controller.odyssey_brake_response_error.x, 0.0)
+          elif escape == 'gear_change':
+            self.assertLessEqual(controller.odyssey_brake_response_error.x, 0.0)
+
   def test_forecast_tolerance_preserves_needed_braking(self):
     for forecast, actual, released in [(-.34, -.65, True), (-.15, -.65, True), (-.14, -.65, False),
                                         (-.34, -.34, True), (-.34, -.35, True), (-.55, -.12, False)]:

@@ -185,7 +185,7 @@ class OdysseyGasResponse:
 
 
 def odyssey_brake_release(now_nanos, request, aego, previous_brake, braking_ts_nanos, car_gas, gear, eligible, passive_accel=None,
-                          coast_from_brake=False):
+                          coast_from_brake=False, filtered_overdecel=False):
   """Prefer qualified coast when it can supply the requested deceleration."""
   if (not eligible or passive_accel is None or not all(math.isfinite(v) for v in (request, aego, car_gas, gear, passive_accel)) or
       not 1 <= gear <= 10 or car_gas != 0 or
@@ -194,7 +194,8 @@ def odyssey_brake_release(now_nanos, request, aego, previous_brake, braking_ts_n
   # Require excess braking to release; keep hysteresis on both response and coast forecast.
   margin = -ODYSSEY_COAST_RELEASE_ERROR if previous_brake else ODYSSEY_COAST_RELEASE_ERROR
   forecast_margin = (0.5 if previous_brake else 1.0) * ODYSSEY_COAST_RELEASE_ERROR if coast_from_brake else 0.0
-  return request < 0.0 and passive_accel <= request + forecast_margin and aego < request + margin
+  response_ok = aego < request + margin or (not previous_brake and coast_from_brake and filtered_overdecel)
+  return request < 0.0 and passive_accel <= request + forecast_margin and response_ok
 
 
 class OdysseyCoastResponse:
@@ -519,7 +520,7 @@ class CarController(CarControllerBase):
       odyssey_pitch_valid and CC.orientationNED[1] < 0.0 and self.odyssey_pitch.x < 0.0)
     # A single wheel-acceleration dip must not override a settled coast forecast.
     brake_error = accel - CS.out.aEgo
-    if (self.odyssey_brake_selected and coast_eligible and
+    if ((self.odyssey_brake_selected or (settled_brake and not previous_gas)) and coast_eligible and
         passive_accel is not None and ODYSSEY_LOW_SPEED_DOMAIN_VEGO <= CS.out.vEgo <= 35.0 and
         CS.odyssey_car_gas == 0.0 and (CS.odyssey_computer_braking or math.isfinite(CS.odyssey_user_brake)) and
         math.isfinite(brake_error)):
@@ -536,7 +537,8 @@ class CarController(CarControllerBase):
       passive_accel, settled_brake and
       (not self.odyssey_brake_selected or
        (math.floor(self.accel / .01 + .5) >= math.floor(previous_accel / .01 + .5) and
-        self.odyssey_brake_response_error.x > ODYSSEY_COAST_RELEASE_ERROR)))
+        self.odyssey_brake_response_error.x > ODYSSEY_COAST_RELEASE_ERROR)),
+      self.odyssey_brake_response_error.x > 0.0)
     release_brake |= (settled_brake and accel > 0.0 and
                       brake_error > ODYSSEY_COAST_RELEASE_ERROR and
                       self.odyssey_brake_response_error.x > ODYSSEY_COAST_RELEASE_ERROR)
