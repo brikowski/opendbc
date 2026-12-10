@@ -573,12 +573,12 @@ class CarController(CarControllerBase):
     correction = self.odyssey_gas_response.update(accel, CS.out.aEgo, self.odyssey_pitch.x,
                                                     CS.out.vEgo, CS.odyssey_target_gear, feedback_eligible,
                                                     CS.odyssey_shift_activity,
-                                                    limits=(-self.gas, self.params.BOSCH_GAS_LOOKUP_V[-1] - self.gas),
+                                                    limits=(-self.gas, self.params.BOSCH_GAS_MAX - self.gas),
                                                     gas_floor=(previous_gas and math.floor(previous_gas_command + 0.5) == 0 and
                                                                CS.odyssey_car_gas == 0.0),
                                                     coast=feedback_state_valid and not gas_selected and not brake_selected)
     if feedback_eligible:
-      self.gas = float(np.clip(self.gas + correction, 0.0, self.params.BOSCH_GAS_LOOKUP_V[-1]))
+      self.gas = float(np.clip(self.gas + correction, 0.0, self.params.BOSCH_GAS_MAX))
     if CC.longActive and brake_selected and not CS.out.gasPressed and not CS.out.brakePressed:
       self.accel = odyssey_creep_brake_accel(self.accel, CS.out.vEgo)
     if not gas_selected:

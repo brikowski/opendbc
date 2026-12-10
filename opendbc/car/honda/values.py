@@ -34,6 +34,7 @@ class CarControllerParams:
 
   BOSCH_GAS_LOOKUP_BP = [-0.2, 2.0]  # 2m/s^2
   BOSCH_GAS_LOOKUP_V = [0, 1600]
+  BOSCH_GAS_MAX = 2000  # Honda Bosch safety max_gas ceiling for closed-loop feedback headroom
 
   STEER_STEP = 1  # 100 Hz
   STEER_DELTA_UP = 3  # min/max in 0.33s for all Honda
@@ -57,11 +58,9 @@ class CarControllerParams:
     elif CP.carFingerprint == CAR.HONDA_PILOT_4G_MMR:
       self.STEER_MAX = 3628
     elif CP.carFingerprint == CAR.HONDA_ODYSSEY_5G_MMR:
-      self.STEER_MAX = 3840
+      # Use stock 2560 steering range and 7680 counts/s slew (STEER_DELTA = 3) for controlled A/B comparison.
+      self.STEER_MAX = 2560
       self.BOSCH_GAS_LOOKUP_V = [0, 1600]
-      # Preserve the stock slew in CAN counts as the normalized range expands.
-      self.STEER_DELTA_UP = 2
-      self.STEER_DELTA_DOWN = 2
     else:
       self.STEER_MAX = 2560
 

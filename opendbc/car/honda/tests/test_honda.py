@@ -142,20 +142,20 @@ class TestOdysseySteering(unittest.TestCase):
     for alpha_long in (False, True):
       CP = CarInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], alpha_long, False, False)
       params = CarControllerParams(CP)
-      self.assertEqual(params.STEER_MAX, 3840)
+      self.assertEqual(params.STEER_MAX, 2560)
       self.assertEqual(params.STEER_DELTA_UP * params.STEER_MAX, 7680)
       self.assertEqual(params.STEER_DELTA_DOWN * params.STEER_MAX, 7680)
-      self.assertAlmostEqual(CP.lateralTuning.torque.latAccelFactor, 1.05, places=6)
-      self.assertAlmostEqual(CP.lateralTuning.torque.friction, .12, places=6)
+      self.assertAlmostEqual(CP.lateralTuning.torque.latAccelFactor, 0.7, places=6)
+      self.assertAlmostEqual(CP.lateralTuning.torque.friction, .18, places=6)
       self.assertAlmostEqual(CP.maxLateralAccel, .9, places=6)
       self.assertAlmostEqual(CP.steerActuatorDelay, .15, places=6)
       torque_from_accel = CarInterface(CP).torque_from_lateral_accel()
-      for demand, error, expected in ((.45, 0., .45 / 1.05 * 3840),
-                                      (.45, .4, (.45 / 1.05 + .12) * 3840),
-                                      (.45, -.4, (.45 / 1.05 - .12) * 3840),
-                                      (-.45, 0., -.45 / 1.05 * 3840),
-                                      (-.45, .4, (-.45 / 1.05 + .12) * 3840),
-                                      (-.45, -.4, (-.45 / 1.05 - .12) * 3840)):
+      for demand, error, expected in ((.45, 0., .45 / 0.7 * 2560),
+                                      (.45, .4, (.45 / 0.7 + .18) * 2560),
+                                      (.45, -.4, (.45 / 0.7 - .18) * 2560),
+                                      (-.45, 0., -.45 / 0.7 * 2560),
+                                      (-.45, .4, (-.45 / 0.7 + .18) * 2560),
+                                      (-.45, -.4, (-.45 / 0.7 - .18) * 2560)):
         with self.subTest(alpha_long=alpha_long, demand=demand, error=error):
           acceleration = demand + get_friction(error, .01, FRICTION_THRESHOLD, CP.lateralTuning.torque)
           self.assertAlmostEqual(torque_from_accel(acceleration, CP.lateralTuning.torque) * params.STEER_MAX,
@@ -167,7 +167,7 @@ class TestOdysseySteering(unittest.TestCase):
     for alpha_long, econ, direction in product((False, True), (False, True), (-1, 1)):
       with self.subTest(alpha_long=alpha_long, econ=econ, direction=direction):
         CP = CarInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], alpha_long, False, False)
-        limit = 3840
+        limit = 2560
         dbc = DBC[CP.carFingerprint][Bus.pt]
         controller = CarController({Bus.pt: dbc}, CP)
         bus = CanBus(CP).lkas
@@ -1116,12 +1116,21 @@ class TestOdysseyLongitudinal(unittest.TestCase):
           self.assertAlmostEqual(signals['ACCEL_COMMAND'], control.actuators.accel, delta=.01)
           self.assertAlmostEqual(signals['GAS_COMMAND'], output.gas, delta=1.)
           if frame == 298:
-            saturated = controller.params.BOSCH_GAS_LOOKUP_V[-1] if achieved < request else 0.
-            self.assertAlmostEqual(output.gas, saturated, delta=1e-4)
-        self.assertEqual(controller.odyssey_gas_response.integral, 0.)
+            if achieved < request:
+              gas_req = odyssey_grade_gas_accel(request, controller.odyssey_pitch.x)
+              req_mapped = float(np.interp(gas_req, controller.params.BOSCH_GAS_LOOKUP_BP, controller.params.BOSCH_GAS_LOOKUP_V))
+              self.assertGreater(output.gas, req_mapped)
+              self.assertLessEqual(output.gas, controller.params.BOSCH_GAS_MAX)
+            else:
+              self.assertAlmostEqual(output.gas, 0., delta=1e-4)
         gas_request = odyssey_grade_gas_accel(next_request, controller.odyssey_pitch.x)
         mapped = float(np.interp(gas_request, controller.params.BOSCH_GAS_LOOKUP_BP, controller.params.BOSCH_GAS_LOOKUP_V))
-        self.assertAlmostEqual(output.gas, mapped, delta=1e-4)
+        if achieved < request:
+          self.assertGreater(controller.odyssey_gas_response.integral, 0.)
+          self.assertLessEqual(output.gas, controller.params.BOSCH_GAS_MAX)
+        else:
+          self.assertEqual(controller.odyssey_gas_response.integral, 0.)
+          self.assertAlmostEqual(output.gas, mapped, delta=1e-4)
 
   def test_gas_response_drops_retained_offset_when_feedback_is_invalid(self):
     for change in ('inactive', 'invalid'):
@@ -1557,18 +1566,83 @@ class TestOdysseyLongitudinal(unittest.TestCase):
         high, _, step, values = run(request, request - .3, 7.0)
         values.extend(step(frame) for frame in range(100, 300))
         bp, gas_values = high.params.BOSCH_GAS_LOOKUP_BP, high.params.BOSCH_GAS_LOOKUP_V
-        ceiling = gas_values[-1]
-        mapped = gas_values[0] + (request - bp[0]) / (bp[-1] - bp[0]) * (ceiling - gas_values[0])
+        feedforward_max = gas_values[-1]
+        ceiling = high.params.BOSCH_GAS_MAX
+        mapped = gas_values[0] + (request - bp[0]) / (bp[-1] - bp[0]) * (feedforward_max - gas_values[0])
         self.assertLessEqual(max(values), ceiling)
         self.assertLessEqual(high.odyssey_gas_response.correction, ceiling - mapped + 1e-6)
         self.assertLessEqual(high.odyssey_gas_response.integral, ceiling - mapped + 1e-6)
         if request in (1.2, 1.6):
           self.assertGreater(high.odyssey_gas_response.correction, ODYSSEY_RESPONSE_MAX_COUNTS)
         if request == 2.0:
-          self.assertEqual(values[-1], ceiling)
-          self.assertEqual(high.odyssey_gas_response.integral, 0.)
+          self.assertGreater(values[-1], feedforward_max)
+          self.assertLessEqual(values[-1], ceiling)
+          self.assertGreater(high.odyssey_gas_response.correction, 0.)
         else:
           self.assertGreater(high.odyssey_gas_response.correction, 0.)
+
+  def test_gas_response_feedback_uses_bosch_gas_max_headroom_above_feedforward(self):
+    from opendbc.safety.tests.libsafety import libsafety_py
+
+    CP = CarInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], True, False, False)
+    dbc = DBC[CP.carFingerprint][Bus.pt]
+    config = CP.safetyConfigs[-1]
+
+    def run_case(request, achieved, pitch=0.0, vego=2.5, frames=200):
+      controller = CarController({Bus.pt: dbc}, CP)
+      parser = CANParser(dbc, [('ACC_CONTROL', 0)], 1)
+      safety = libsafety_py.libsafety
+      self.assertEqual(safety.set_safety_hooks(config.safetyModel.raw, config.safetyParam), 0)
+      safety.init_tests()
+      safety.set_controls_allowed(True)
+      state = structs.CarState(vEgo=vego, aEgo=achieved, canValid=True, ecoModeValid=True, ecoMode=False)
+      control = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., pitch, 0.])
+      control.actuators.accel = request
+      control.actuators.longControlState = structs.CarControl.Actuators.LongControlState.pid
+      CS = SimpleNamespace(out=state, v_cruise_factor=0.44704, is_metric=False, acc_hud={}, lkas_hud={}, stock_brake={},
+                           odyssey_car_gas=math.nan,
+                           odyssey_engine_torque_ts_nanos=0, odyssey_shift_activity=0, odyssey_target_gear=1,
+                           odyssey_user_brake=0., odyssey_computer_braking=False, odyssey_computer_braking_ts_nanos=0)
+      values = []
+      for frame in range(frames):
+        now = 1_000_000_000 + frame * 10_000_000
+        CS.odyssey_target_gear_ts_nanos = CS.odyssey_computer_braking_ts_nanos = now
+        _, sends = controller.update(control.as_reader(), CS, now)
+        for addr, dat, src in sends:
+          if addr == 0x1DF and src == 1:
+            self.assertTrue(safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, src, dat)))
+            parser.update([(now, [(addr, dat, src)])])
+            values.append(parser.vl['ACC_CONTROL']['GAS_COMMAND'])
+      return controller, state, control, CS, parser, safety, values
+
+    # Case A: zero tracking error keeps GAS_COMMAND at feedforward 1600 without spurious feedback above 1600.
+    _, _, _, _, _, _, exact_values = run_case(2.0, 2.0, vego=2.5, frames=200)
+    self.assertEqual(exact_values[-1], 1600)
+
+    # Case B: launch shortfall (req=2.0, aEgo=1.2) smoothly uses feedback headroom >1600 up to <=2000 and withdraws when caught up.
+    controller, state, control, CS, parser, safety, shortfall_values = run_case(2.0, 1.2, vego=2.5, frames=200)
+    self.assertEqual(shortfall_values[:ODYSSEY_RESPONSE_DELAY_FRAMES + 1], [1600] * (ODYSSEY_RESPONSE_DELAY_FRAMES + 1))
+    self.assertGreater(shortfall_values[-1], 1600)
+    self.assertLessEqual(max(shortfall_values), 2000)
+
+    state.aEgo = 2.0
+    withdrawal_values = []
+    for frame in range(200, 320):
+      now = 1_000_000_000 + frame * 10_000_000
+      CS.odyssey_target_gear_ts_nanos = CS.odyssey_computer_braking_ts_nanos = now
+      _, sends = controller.update(control.as_reader(), CS, now)
+      for addr, dat, src in sends:
+        if addr == 0x1DF and src == 1:
+          self.assertTrue(safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, src, dat)))
+          parser.update([(now, [(addr, dat, src)])])
+          withdrawal_values.append(parser.vl['ACC_CONTROL']['GAS_COMMAND'])
+    self.assertLess(withdrawal_values[-1], shortfall_values[-1])
+    self.assertGreaterEqual(withdrawal_values[-1], 1600)
+
+    # Case C: steep uphill shortfall never exceeds 2000 and passes Panda safety.
+    _, _, _, _, _, _, steep_values = run_case(2.0, 1.0, pitch=0.07, vego=2.5, frames=250)
+    self.assertGreater(max(steep_values), 1600)
+    self.assertLessEqual(max(steep_values), 2000)
 
   def test_road_speed_coast_stays_neutral_while_active_gas_keeps_continuity(self):
     self.assertEqual(odyssey_command_domains(0.01, 20.0), (True, False))
