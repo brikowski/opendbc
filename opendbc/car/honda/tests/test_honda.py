@@ -142,20 +142,20 @@ class TestOdysseySteering(unittest.TestCase):
     for alpha_long in (False, True):
       CP = CarInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], alpha_long, False, False)
       params = CarControllerParams(CP)
-      self.assertEqual(params.STEER_MAX, 2560)
+      self.assertEqual(params.STEER_MAX, 3840)
       self.assertEqual(params.STEER_DELTA_UP * params.STEER_MAX, 7680)
       self.assertEqual(params.STEER_DELTA_DOWN * params.STEER_MAX, 7680)
-      self.assertAlmostEqual(CP.lateralTuning.torque.latAccelFactor, 0.7, places=6)
-      self.assertAlmostEqual(CP.lateralTuning.torque.friction, .18, places=6)
+      self.assertAlmostEqual(CP.lateralTuning.torque.latAccelFactor, 1.05, places=6)
+      self.assertAlmostEqual(CP.lateralTuning.torque.friction, .12, places=6)
       self.assertAlmostEqual(CP.maxLateralAccel, .9, places=6)
       self.assertAlmostEqual(CP.steerActuatorDelay, .15, places=6)
       torque_from_accel = CarInterface(CP).torque_from_lateral_accel()
-      for demand, error, expected in ((.45, 0., .45 / 0.7 * 2560),
-                                      (.45, .4, (.45 / 0.7 + .18) * 2560),
-                                      (.45, -.4, (.45 / 0.7 - .18) * 2560),
-                                      (-.45, 0., -.45 / 0.7 * 2560),
-                                      (-.45, .4, (-.45 / 0.7 + .18) * 2560),
-                                      (-.45, -.4, (-.45 / 0.7 - .18) * 2560)):
+      for demand, error, expected in ((.45, 0., .45 / 1.05 * 3840),
+                                      (.45, .4, (.45 / 1.05 + .12) * 3840),
+                                      (.45, -.4, (.45 / 1.05 - .12) * 3840),
+                                      (-.45, 0., -.45 / 1.05 * 3840),
+                                      (-.45, .4, (-.45 / 1.05 + .12) * 3840),
+                                      (-.45, -.4, (-.45 / 1.05 - .12) * 3840)):
         with self.subTest(alpha_long=alpha_long, demand=demand, error=error):
           acceleration = demand + get_friction(error, .01, FRICTION_THRESHOLD, CP.lateralTuning.torque)
           self.assertAlmostEqual(torque_from_accel(acceleration, CP.lateralTuning.torque) * params.STEER_MAX,
@@ -167,7 +167,7 @@ class TestOdysseySteering(unittest.TestCase):
     for alpha_long, econ, direction in product((False, True), (False, True), (-1, 1)):
       with self.subTest(alpha_long=alpha_long, econ=econ, direction=direction):
         CP = CarInterface.get_params(CAR.HONDA_ODYSSEY_5G_MMR, gen_empty_fingerprint(), [], alpha_long, False, False)
-        limit = 2560
+        limit = 3840
         dbc = DBC[CP.carFingerprint][Bus.pt]
         controller = CarController({Bus.pt: dbc}, CP)
         bus = CanBus(CP).lkas

@@ -58,9 +58,11 @@ class CarControllerParams:
     elif CP.carFingerprint == CAR.HONDA_PILOT_4G_MMR:
       self.STEER_MAX = 3628
     elif CP.carFingerprint == CAR.HONDA_ODYSSEY_5G_MMR:
-      # Use stock 2560 steering range and 7680 counts/s slew (STEER_DELTA = 3) for controlled A/B comparison.
-      self.STEER_MAX = 2560
+      self.STEER_MAX = 3840
       self.BOSCH_GAS_LOOKUP_V = [0, 1600]
+      # Preserve the stock slew in CAN counts as the normalized range expands.
+      self.STEER_DELTA_UP = 2
+      self.STEER_DELTA_DOWN = 2
     else:
       self.STEER_MAX = 2560
 
